@@ -1,7 +1,7 @@
 import { drizzle } from 'drizzle-orm/postgres-js'
 import postgres from 'postgres'
 
-import * as schema from './schema.js'
+import * as schema from './schema/index.js'
 
 export function createDb(databaseUrl: string) {
   const client = postgres(databaseUrl)
@@ -10,4 +10,4 @@ export function createDb(databaseUrl: string) {
 
 export type Database = ReturnType<typeof createDb>
 
-export * from './schema.js'
+export * from './schema/index.js'

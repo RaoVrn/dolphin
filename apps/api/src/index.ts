@@ -1,23 +1,11 @@
 import { serve } from '@hono/node-server'
-import { Hono } from 'hono'
-import { cors } from 'hono/cors'
-import { logger } from 'hono/logger'
 
+import { createApp } from './app.js'
 import { env } from './env.js'
+import { logger } from './lib/logger.js'
 
-const app = new Hono()
-
-app.use('*', logger())
-app.use('*', cors())
-
-app.get('/health', (c) =>
-  c.json({
-    status: 'ok',
-    service: 'dolphin-api',
-    timestamp: new Date().toISOString(),
-  }),
-)
+const app = createApp()
 
 serve({ fetch: app.fetch, port: env.PORT }, (info) => {
-  console.log(`🐬 Dolphin API listening on http://localhost:${info.port}`)
+  logger.info('dolphin api listening', { url: `http://localhost:${info.port}` })
 })
