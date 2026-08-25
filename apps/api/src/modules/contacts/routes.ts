@@ -1,57 +1,132 @@
-import { and, desc, eq } from 'drizzle-orm'
+import { desc, eq } from 'drizzle-orm'
 import { Hono } from 'hono'
+import { z } from 'zod'
 
-import { campaignContacts, campaigns, people, workflowEvents, type Database } from '@dolphin/db'
-import {
-  AUDIT_ACTIONS,
-  canTransition,
-  conflict,
-  notFound,
-  paginationSchema,
-  transitionRequestSchema,
-  workflowStatusSchema,
-} from '@dolphin/shared'
+import { campaigns, workflowEvents } from '@dolphin/db'
+import { paginationSchema, workflowStatusSchema } from '@dolphin/shared'
 
-import { writeAudit } from '../../lib/audit.js'
 import { getDb } from '../../lib/db.js'
 import { validate } from '../../lib/validate.js'
 import { requireAuth } from '../../middleware/auth.js'
+import { requireAuthenticatedUser } from '../../services/auth.js'
+import { contactService, deriveMatchSummary } from '../../services/contacts.js'
 import type { AppVariables } from '../../types.js'
 
 const listQuerySchema = paginationSchema.extend({
   status: workflowStatusSchema.optional(),
 })
 
+const addPersonSchema = z.object({
+  personId: z.uuid(),
+  relevanceScore: z.number().min(0).max(1).optional(),
+  matchExplanation: z.string().max(2000).optional(),
+  notes: z.string().max(2000).optional(),
+})
+
+const transitionSchema = z.object({
+  to: workflowStatusSchema,
+  reason: z.string().max(2000).optional(),
+})
+
+const updateContactSchema = z
+  .object({
+    notes: z.string().max(2000),
+    relevanceScore: z.number().min(0).max(1),
+    matchExplanation: z.string().max(2000).nullable(),
+  })
+  .partial()
+  .refine((v) => Object.keys(v).length > 0, { message: 'at least one field is required' })
+
+const transitionOrUpdateSchema = z.union([transitionSchema, updateContactSchema])
+
+/** Campaign ↔ people relationship + workflow. */
 export const contactsRoutes = new Hono<{ Variables: AppVariables }>()
   .use(requireAuth)
 
-  /** Contacts of a campaign (with person details), optionally filtered by workflow status. */
-  .get('/campaigns/:campaignId/contacts', validate('query', listQuerySchema), async (c) => {
+  /** People of a campaign with their workflow state, paginated. */
+  .get('/campaigns/:campaignId/people', validate('query', listQuerySchema), async (c) => {
     const db = getDb()
-    const userId = c.get('user').id
-    const campaignId = c.req.param('campaignId')
-    await assertCampaignOwnership(db, campaignId, userId)
-
+    const user = requireAuthenticatedUser(c)
     const { limit, offset, status } = c.req.valid('query')
-    const conditions = [eq(campaignContacts.campaignId, campaignId)]
-    if (status) conditions.push(eq(campaignContacts.status, status))
 
-    const rows = await db
-      .select({ contact: campaignContacts, person: people })
-      .from(campaignContacts)
-      .innerJoin(people, eq(people.id, campaignContacts.personId))
-      .where(and(...conditions))
-      .orderBy(desc(campaignContacts.lastActivityAt))
-      .limit(limit)
-      .offset(offset)
+    const result = await contactService.list(db, c.req.param('campaignId'), user.id, {
+      status,
+      limit,
+      offset,
+    })
 
-    return c.json({ contacts: rows, limit, offset })
+    // Derive why each person matches — from stored data + campaign filters only.
+    const [campaign] = await db
+      .select({ filters: campaigns.filters })
+      .from(campaigns)
+      .where(eq(campaigns.id, c.req.param('campaignId')))
+      .limit(1)
+
+    return c.json({
+      ...result,
+      contacts: result.contacts.map(({ contact, person }) => ({
+        contact,
+        person,
+        matchSummary: campaign
+          ? deriveMatchSummary(person, campaign.filters)
+          : { matched: [], reasons: [] },
+      })),
+    })
   })
 
-  /** Contact detail including the full workflow transition history. */
+  /** Add a person to the campaign (starts the workflow at `discovered`). */
+  .post('/campaigns/:campaignId/people', validate('json', addPersonSchema), async (c) => {
+    const db = getDb()
+    const user = requireAuthenticatedUser(c)
+    const { personId, ...opts } = c.req.valid('json')
+
+    const contact = await contactService.add(db, c.req.param('campaignId'), personId, user.id, opts)
+    return c.json({ contact }, 201)
+  })
+
+  /**
+   * Transition workflow state (validated against the shared state machine;
+   * 409 on invalid moves) or update notes/relevance without changing state.
+   */
+  .patch(
+    '/campaigns/:campaignId/people/:personId',
+    validate('json', transitionOrUpdateSchema),
+    async (c) => {
+      const db = getDb()
+      const user = requireAuthenticatedUser(c)
+      const { campaignId, personId } = c.req.param()
+      const body = c.req.valid('json')
+
+      if ('to' in body) {
+        const { contact, person } = await contactService.transition(
+          db,
+          campaignId,
+          personId,
+          user.id,
+          body,
+        )
+        return c.json({ contact, person })
+      }
+
+      const contact = await contactService.update(db, campaignId, personId, user.id, body)
+      return c.json({ contact })
+    },
+  )
+
+  /** Remove a person from the campaign (relationship + events + messages cascade; audit retained). */
+  .delete('/campaigns/:campaignId/people/:personId', async (c) => {
+    const db = getDb()
+    const user = requireAuthenticatedUser(c)
+    const { campaignId, personId } = c.req.param()
+    await contactService.remove(db, campaignId, personId, user.id)
+    return c.body(null, 204)
+  })
+
+  /** Contact detail: person, workflow history (immutable events), match summary. */
   .get('/contacts/:id', async (c) => {
     const db = getDb()
-    const { contact } = await getOwnedContact(db, c.req.param('id'), c.get('user').id)
+    const user = requireAuthenticatedUser(c)
+    const { contact, campaign, person } = await contactService.get(db, c.req.param('id'), user.id)
 
     const events = await db
       .select()
@@ -59,74 +134,10 @@ export const contactsRoutes = new Hono<{ Variables: AppVariables }>()
       .where(eq(workflowEvents.contactId, contact.id))
       .orderBy(desc(workflowEvents.createdAt))
 
-    return c.json({ contact, events })
-  })
-
-  /**
-   * Advance the workflow state. Validated against WORKFLOW_TRANSITIONS;
-   * every change appends an immutable workflow_events row and an audit
-   * entry, so the full history of a contact is reconstructable.
-   */
-  .post('/contacts/:id/transition', validate('json', transitionRequestSchema), async (c) => {
-    const db = getDb()
-    const userId = c.get('user').id
-    const { contact } = await getOwnedContact(db, c.req.param('id'), userId)
-    const { to, reason } = c.req.valid('json')
-
-    if (!canTransition(contact.status, to)) {
-      throw conflict(`cannot transition from "${contact.status}" to "${to}"`, {
-        from: contact.status,
-        to,
-      })
-    }
-
-    const now = new Date()
-    const updated = await db
-      .update(campaignContacts)
-      .set({ status: to, lastActivityAt: now, updatedAt: now })
-      .where(eq(campaignContacts.id, contact.id))
-      .returning()
-
-    await db.insert(workflowEvents).values({
-      contactId: contact.id,
-      fromStatus: contact.status,
-      toStatus: to,
-      actorUserId: userId,
-      reason,
+    return c.json({
+      contact,
+      person,
+      events,
+      matchSummary: deriveMatchSummary(person, campaign.filters),
     })
-
-    await writeAudit(db, c.get('logger'), {
-      actorUserId: userId,
-      action: AUDIT_ACTIONS.contactTransitioned,
-      entityType: 'campaign_contact',
-      entityId: contact.id,
-      campaignId: contact.campaignId,
-      data: { from: contact.status, to, reason },
-    })
-
-    return c.json({ contact: updated[0] })
   })
-
-async function assertCampaignOwnership(db: Database, campaignId: string, userId: string) {
-  const rows = await db
-    .select({ id: campaigns.id })
-    .from(campaigns)
-    .where(and(eq(campaigns.id, campaignId), eq(campaigns.userId, userId)))
-    .limit(1)
-  if (!rows[0]) throw notFound('campaign not found')
-}
-
-/** Fetch a contact and verify the caller owns its campaign (404 otherwise). */
-async function getOwnedContact(db: Database, contactId: string, userId: string) {
-  const rows = await db
-    .select({ contact: campaignContacts, campaign: campaigns, person: people })
-    .from(campaignContacts)
-    .innerJoin(campaigns, eq(campaigns.id, campaignContacts.campaignId))
-    .innerJoin(people, eq(people.id, campaignContacts.personId))
-    .where(and(eq(campaignContacts.id, contactId), eq(campaigns.userId, userId)))
-    .limit(1)
-  if (!rows[0]) throw notFound('contact not found')
-  return rows[0]
-}
-
-export { getOwnedContact }

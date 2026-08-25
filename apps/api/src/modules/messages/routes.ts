@@ -1,24 +1,28 @@
-import { desc, eq } from 'drizzle-orm'
 import { Hono } from 'hono'
+import { z } from 'zod'
 
-import { messages } from '@dolphin/db'
 import {
-  AUDIT_ACTIONS,
+  createMessageSchema,
   generateMessageSchema,
-  notFound,
+  messageStatusSchema,
+  paginationSchema,
   updateMessageSchema,
 } from '@dolphin/shared'
 
-import { writeAudit } from '../../lib/audit.js'
 import { getDb } from '../../lib/db.js'
-import { getQueue } from '../../lib/queue.js'
 import { validate } from '../../lib/validate.js'
 import { requireAuth } from '../../middleware/auth.js'
 import { rateLimit } from '../../middleware/rate-limit.js'
+import { requireAuthenticatedUser } from '../../services/auth.js'
+import { messageService } from '../../services/messages.js'
 import type { AppVariables } from '../../types.js'
-import { getOwnedContact } from '../contacts/routes.js'
 
-/** Message generation is AI-expensive: tighter limit than the global one. */
+const listQuerySchema = paginationSchema.extend({
+  contactId: z.uuid().optional(),
+  status: messageStatusSchema.optional(),
+})
+
+/** AI generation is expensive: tighter limit than the global one. */
 const generateLimit = rateLimit({
   limit: 10,
   windowMs: 60_000,
@@ -29,89 +33,57 @@ const generateLimit = rateLimit({
 export const messagesRoutes = new Hono<{ Variables: AppVariables }>()
   .use(requireAuth)
 
-  /**
-   * Enqueue AI message generation for a contact (202 Accepted).
-   * Idempotent per contact+channel unless `regenerate` is set — retries of
-   * the same request cannot create duplicate jobs.
-   */
-  .post(
-    '/contacts/:id/messages/generate',
-    generateLimit,
-    validate('json', generateMessageSchema),
-    async (c) => {
-      const db = getDb()
-      const userId = c.get('user').id
-      const { contact } = await getOwnedContact(db, c.req.param('id'), userId)
-      const { channel, regenerate } = c.req.valid('json')
-
-      const job = await getQueue().enqueue({
-        type: 'message.generate',
-        payload: { contactId: contact.id, channel },
-        idempotencyKey:
-          `message.generate:${contact.id}:${channel}` +
-          (regenerate ? `:${crypto.randomUUID()}` : ''),
-      })
-
-      await writeAudit(db, c.get('logger'), {
-        actorUserId: userId,
-        action: AUDIT_ACTIONS.messageGenerateRequested,
-        entityType: 'campaign_contact',
-        entityId: contact.id,
-        campaignId: contact.campaignId,
-        data: { channel, regenerate, jobId: job.id, deduplicated: !job.created },
-      })
-
-      return c.json({ job }, 202)
-    },
-  )
-
-  .get('/contacts/:id/messages', async (c) => {
+  /** List the caller's messages (scoped via their campaigns' contacts). */
+  .get('/messages', validate('query', listQuerySchema), async (c) => {
     const db = getDb()
-    const { contact } = await getOwnedContact(db, c.req.param('id'), c.get('user').id)
-
-    const rows = await db
-      .select()
-      .from(messages)
-      .where(eq(messages.contactId, contact.id))
-      .orderBy(desc(messages.createdAt))
-
-    return c.json({ messages: rows })
+    const user = requireAuthenticatedUser(c)
+    const { limit, offset, contactId, status } = c.req.valid('query')
+    const result = await messageService.list(db, user.id, { contactId, status, limit, offset })
+    return c.json(result)
   })
 
-  /** Approve/reject or edit a generated message. */
+  .get('/messages/:id', async (c) => {
+    const db = getDb()
+    const user = requireAuthenticatedUser(c)
+    const message = await messageService.get(db, c.req.param('id'), user.id)
+    return c.json({ message })
+  })
+
+  /** Manually written message — always a draft until the owner marks it ready. */
+  .post('/messages', validate('json', createMessageSchema), async (c) => {
+    const db = getDb()
+    const user = requireAuthenticatedUser(c)
+    const message = await messageService.create(db, user.id, c.req.valid('json'))
+    return c.json({ message }, 201)
+  })
+
+  /**
+   * Move a draft → ready | discarded and/or edit the body. Generation never
+   * marks a message sent; only a permitted external action will.
+   */
   .patch('/messages/:id', validate('json', updateMessageSchema), async (c) => {
     const db = getDb()
-    const userId = c.get('user').id
-    const messageId = c.req.param('id')
-    const input = c.req.valid('json')
+    const user = requireAuthenticatedUser(c)
+    const message = await messageService.update(db, c.req.param('id'), user.id, c.req.valid('json'))
+    return c.json({ message })
+  })
 
-    // Ownership: message → contact → campaign → user
-    const rows = await db
-      .select({ message: messages })
-      .from(messages)
-      .where(eq(messages.id, messageId))
-      .limit(1)
-    if (!rows[0]) throw notFound('message not found')
-    const { contact } = await getOwnedContact(db, rows[0].message.contactId, userId)
+  /** Hard delete (audited). Soft discard: PATCH {status: 'discarded'}. */
+  .delete('/messages/:id', async (c) => {
+    const db = getDb()
+    const user = requireAuthenticatedUser(c)
+    await messageService.remove(db, c.req.param('id'), user.id)
+    return c.body(null, 204)
+  })
 
-    const updated = await db
-      .update(messages)
-      .set({
-        ...(input.status !== undefined ? { status: input.status } : {}),
-        ...(input.body !== undefined ? { body: input.body } : {}),
-        updatedAt: new Date(),
-      })
-      .where(eq(messages.id, messageId))
-      .returning()
-
-    await writeAudit(db, c.get('logger'), {
-      actorUserId: userId,
-      action: AUDIT_ACTIONS.messageUpdated,
-      entityType: 'message',
-      entityId: messageId,
-      campaignId: contact.campaignId,
-      data: { fields: Object.keys(input) },
-    })
-
-    return c.json({ message: updated[0] })
+  /**
+   * Generate an AI-drafted message through the provider abstraction (stub
+   * by default). Persisted as a draft and returned synchronously. The
+   * background `message.generate` job remains available for batch use.
+   */
+  .post('/messages/generate', generateLimit, validate('json', generateMessageSchema), async (c) => {
+    const db = getDb()
+    const user = requireAuthenticatedUser(c)
+    const message = await messageService.generate(db, user.id, c.req.valid('json'))
+    return c.json({ message }, 201)
   })

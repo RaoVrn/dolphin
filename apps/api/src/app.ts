@@ -10,7 +10,8 @@ import { getDb } from './lib/db.js'
 import { onError } from './lib/errors.js'
 import { rateLimit } from './middleware/rate-limit.js'
 import { requestContext } from './middleware/request-context.js'
-import { auditRoutes } from './modules/audit/routes.js'
+import { activitiesRoutes } from './modules/activities/routes.js'
+import { analyticsRoutes } from './modules/analytics/routes.js'
 import { campaignsRoutes } from './modules/campaigns/routes.js'
 import { contactsRoutes } from './modules/contacts/routes.js'
 import { integrationsRoutes } from './modules/integrations/routes.js'
@@ -39,18 +40,26 @@ export function createApp() {
   )
   app.use(rateLimit({ limit: env.RATE_LIMIT_RPM, windowMs: 60_000 }))
 
-  // Liveness: no dependencies. Readiness: verifies database connectivity.
+  // Liveness: the process is alive (no dependencies).
   app.get('/health', (c) =>
     c.json({ status: 'ok', service: 'dolphin-api', timestamp: new Date().toISOString() }),
   )
-  app.get('/health/ready', async (c) => {
+
+  // Database health: verifies connectivity without exposing connection details.
+  app.get('/health/db', async (c) => {
     try {
       await getDb().execute(sql`select 1`)
-      return c.json({ status: 'ready' })
+      return c.json({ status: 'ok', database: 'reachable' })
     } catch (error) {
       if (error instanceof AppError) throw error
-      return c.json(apiError('NOT_READY', 'database unreachable'), 503)
+      return c.json(apiError('DEPENDENCY_UNAVAILABLE', 'database unreachable'), 503)
     }
+  })
+
+  // Backward-compatible alias for /health/db.
+  app.get('/health/ready', async (c) => {
+    const res = await app.request('/health/db')
+    return c.json(await res.json(), res.status as 200 | 503)
   })
 
   // Domain modules (all /v1 routes require authentication; routers use full paths)
@@ -61,7 +70,8 @@ export function createApp() {
   app.route('/v1', peopleRoutes)
   app.route('/v1', integrationsRoutes)
   app.route('/v1', jobsRoutes)
-  app.route('/v1', auditRoutes)
+  app.route('/v1', activitiesRoutes)
+  app.route('/v1', analyticsRoutes)
 
   return app
 }

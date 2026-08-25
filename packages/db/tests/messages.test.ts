@@ -47,7 +47,7 @@ describe('messages', () => {
     expect(message!.usage).toEqual({ inputTokens: 128, outputTokens: 42 })
   })
 
-  it('round-trips a user-approved message without AI provenance', async () => {
+  it('round-trips a user-written message without AI provenance', async () => {
     const db = await getTestDb()
     const { contact } = await seedContact(db)
 
@@ -58,12 +58,12 @@ describe('messages', () => {
         channel: 'inmail',
         subject: 'Re: hello',
         body: 'Thanks for connecting!',
-        status: 'approved',
+        status: 'ready',
         generatedBy: 'user',
       })
       .returning()
 
-    expect(message!.status).toBe('approved')
+    expect(message!.status).toBe('ready')
     expect(message!.generatedBy).toBe('user')
     expect(message!.provider).toBeNull()
     expect(message!.subject).toBe('Re: hello')

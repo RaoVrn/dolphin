@@ -12,10 +12,10 @@ export const messageChannelEnum = pgEnum('message_channel', [
 
 export const messageStatusEnum = pgEnum('message_status', [
   'draft',
-  'approved',
-  'rejected',
+  'ready',
   'sent',
   'failed',
+  'discarded',
 ])
 
 /**

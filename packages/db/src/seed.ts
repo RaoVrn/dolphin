@@ -323,7 +323,7 @@ await db
   })
   .where(eq(campaignContacts.id, contactAnanya.id))
 
-// ── Messages (draft + approved — never auto-marked sent) ─────────────────
+// ── Messages (draft + ready — never auto-marked sent) ─────────────────
 await db.insert(messages).values([
   {
     contactId: contactAnanya.id,
@@ -347,7 +347,7 @@ await db.insert(messages).values([
     body:
       'Hi Ananya, thanks for connecting! Your perspective on scaling Python services would be really ' +
       'valuable to our team — would you be open to a short chat next week?',
-    status: 'approved',
+    status: 'ready',
     generatedBy: 'ai',
     provider: 'demo',
     model: 'demo-model-v1',
@@ -422,6 +422,7 @@ await db.insert(jobs).values([
   {
     type: 'campaign.process',
     payload: { campaignId: campaign1.id },
+    userId: user.id,
     status: 'succeeded',
     priority: 0,
     attempts: 1,
@@ -434,6 +435,7 @@ await db.insert(jobs).values([
   {
     type: 'profile.enrich',
     payload: { personId: rohan.id },
+    userId: user.id,
     status: 'failed',
     priority: 0,
     attempts: 5,
@@ -462,7 +464,7 @@ console.log(
 )
 console.log('  people:     6 fictional profiles (source=demo)')
 console.log('  contacts:   4 + 2 across workflow states (discovered → connected)')
-console.log('  messages:   2 (draft + approved) for the connected contact')
+console.log('  messages:   2 (draft + ready) for the connected contact')
 console.log('  jobs:       1 succeeded + 1 failed (terminal, not picked up by the worker)')
 console.log('')
 console.log('Session token (valid 30 days, shown once):')

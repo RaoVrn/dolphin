@@ -7,6 +7,9 @@
 Dolphin is a production-grade SaaS application built as a TypeScript monorepo.
 The detailed design lives in **[ARCHITECTURE.md](ARCHITECTURE.md)**.
 
+**API reference: [docs/API.md](docs/API.md)** — every endpoint, parameter,
+response shape, status code, and the workflow/lifecycle state machines.
+
 ## Architecture
 
 | Piece                | Technology                                        | Location                        |
@@ -152,19 +155,19 @@ worker validate their environment with Zod at boot.
 
 Run from the repo root unless noted:
 
-| Command                              | Description                                    |
-| ------------------------------------ | ---------------------------------------------- |
-| `npm run dev`                        | Start web + API + worker (Turborepo)           |
-| `npm run build`                      | Build all apps                                 |
-| `npm run lint`                       | ESLint across all workspaces                   |
-| `npm run typecheck`                  | `tsc --noEmit` across all workspaces           |
-| `npm run format` / `format:check`    | Prettier write / check                         |
-| `npm run clean`                      | Remove build outputs and `node_modules`        |
-| `npm run test`                       | Run all tests (db: 38 tests on `dolphin_test`) |
-| `npm run db:seed -w @dolphin/db`     | Seed demo data (`-- --force` to reset)         |
-| `npm run db:generate -w @dolphin/db` | Generate migration from schema                 |
-| `npm run db:migrate -w @dolphin/db`  | Apply migrations                               |
-| `npm run db:studio -w @dolphin/db`   | Drizzle Studio (DB browser)                    |
+| Command                              | Description                                               |
+| ------------------------------------ | --------------------------------------------------------- |
+| `npm run dev`                        | Start web + API + worker (Turborepo)                      |
+| `npm run build`                      | Build all apps                                            |
+| `npm run lint`                       | ESLint across all workspaces                              |
+| `npm run typecheck`                  | `tsc --noEmit` across all workspaces                      |
+| `npm run format` / `format:check`    | Prettier write / check                                    |
+| `npm run clean`                      | Remove build outputs and `node_modules`                   |
+| `npm run test`                       | Run all tests (db: 38, api: 44 — isolated test databases) |
+| `npm run db:seed -w @dolphin/db`     | Seed demo data (`-- --force` to reset)                    |
+| `npm run db:generate -w @dolphin/db` | Generate migration from schema                            |
+| `npm run db:migrate -w @dolphin/db`  | Apply migrations                                          |
+| `npm run db:studio -w @dolphin/db`   | Drizzle Studio (DB browser)                               |
 
 To run a command for one workspace: `npm run <script> -w @dolphin/<name>`.
 

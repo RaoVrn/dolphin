@@ -8,6 +8,8 @@ export interface EnqueueOptions<T extends JobType> {
   payload: JobPayload<T>
   /** Unique key — enqueueing twice with the same key is a no-op (safe retries). */
   idempotencyKey: string
+  /** Owner of the job (set by API enqueues) — enables per-user job listing. */
+  userId?: string
   priority?: number
   runAt?: Date
   maxAttempts?: number
@@ -29,7 +31,7 @@ export interface JobQueue {
  */
 export function createJobQueue(db: Database): JobQueue {
   return {
-    async enqueue({ type, payload, idempotencyKey, priority, runAt, maxAttempts }) {
+    async enqueue({ type, payload, idempotencyKey, userId, priority, runAt, maxAttempts }) {
       const parsed = jobPayloadSchemas[type].parse(payload)
 
       const inserted = await db
@@ -38,6 +40,7 @@ export function createJobQueue(db: Database): JobQueue {
           type,
           payload: parsed,
           idempotencyKey,
+          ...(userId ? { userId } : {}),
           ...(priority !== undefined ? { priority } : {}),
           ...(runAt ? { runAt } : {}),
           ...(maxAttempts !== undefined ? { maxAttempts } : {}),

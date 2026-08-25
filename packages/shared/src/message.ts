@@ -4,21 +4,35 @@ export const MESSAGE_CHANNELS = ['connection_note', 'email', 'inmail', 'other'] 
 export type MessageChannel = (typeof MESSAGE_CHANNELS)[number]
 export const messageChannelSchema = z.enum(MESSAGE_CHANNELS)
 
-export const MESSAGE_STATUSES = ['draft', 'approved', 'rejected', 'sent', 'failed'] as const
+/**
+ * Message lifecycle: a generated/written message starts as a draft; the
+ * owner moves it to `ready` before any external action sends it (`sent` is
+ * set only by a permitted external action, never by generation). `failed`
+ * records generation errors; `discarded` is the soft-delete state.
+ */
+export const MESSAGE_STATUSES = ['draft', 'ready', 'sent', 'failed', 'discarded'] as const
 export type MessageStatus = (typeof MESSAGE_STATUSES)[number]
 export const messageStatusSchema = z.enum(MESSAGE_STATUSES)
 
 export const generateMessageSchema = z.object({
+  contactId: z.uuid(),
   channel: messageChannelSchema.default('connection_note'),
-  /** Force a new message even if one was already generated for this contact+channel. */
-  regenerate: z.boolean().default(false),
 })
 
 export type GenerateMessageInput = z.infer<typeof generateMessageSchema>
 
+export const createMessageSchema = z.object({
+  contactId: z.uuid(),
+  channel: messageChannelSchema,
+  subject: z.string().max(500).optional(),
+  body: z.string().min(1).max(5000),
+})
+
+export type CreateMessageInput = z.infer<typeof createMessageSchema>
+
 export const updateMessageSchema = z
   .object({
-    status: z.enum(['approved', 'rejected']),
+    status: z.enum(['ready', 'discarded']),
     body: z.string().min(1).max(5000),
   })
   .partial()

@@ -22,6 +22,22 @@ export const CAMPAIGN_STATUSES = ['draft', 'active', 'paused', 'completed', 'arc
 export type CampaignStatus = (typeof CAMPAIGN_STATUSES)[number]
 export const campaignStatusSchema = z.enum(CAMPAIGN_STATUSES)
 
+/**
+ * Allowed campaign lifecycle transitions (enforced by the API; 409 on
+ * invalid moves). `archived` is terminal.
+ */
+export const CAMPAIGN_TRANSITIONS: Record<CampaignStatus, readonly CampaignStatus[]> = {
+  draft: ['active', 'archived'],
+  active: ['paused', 'completed', 'archived'],
+  paused: ['active', 'completed', 'archived'],
+  completed: ['archived'],
+  archived: [],
+}
+
+export function canTransitionCampaign(from: CampaignStatus, to: CampaignStatus): boolean {
+  return CAMPAIGN_TRANSITIONS[from].includes(to)
+}
+
 const filterList = (max: number) => z.array(z.string().min(1).max(200)).max(max).optional()
 
 /**

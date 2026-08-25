@@ -1,5 +1,7 @@
 import { index, integer, jsonb, pgEnum, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core'
 
+import { users } from './users.js'
+
 export const jobStatusEnum = pgEnum('job_status', [
   'queued',
   'running',
@@ -21,6 +23,8 @@ export const jobs = pgTable(
   'jobs',
   {
     id: uuid('id').defaultRandom().primaryKey(),
+    /** Owner (set by API enqueues); null for system jobs. Enables per-user job listing. */
+    userId: uuid('user_id').references(() => users.id, { onDelete: 'set null' }),
     type: text('type').notNull(),
     payload: jsonb('payload').$type<Record<string, unknown>>().notNull(),
     status: jobStatusEnum('status').notNull().default('queued'),
@@ -40,5 +44,8 @@ export const jobs = pgTable(
   // Matches the worker claim query:
   //   where status = 'queued' and run_at <= now()
   //   order by priority desc, run_at asc limit 1 for update skip locked
-  (t) => [index('jobs_claim_idx').on(t.status, t.priority, t.runAt)],
+  (t) => [
+    index('jobs_claim_idx').on(t.status, t.priority, t.runAt),
+    index('jobs_user_idx').on(t.userId),
+  ],
 )
